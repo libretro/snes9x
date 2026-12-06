@@ -57,8 +57,14 @@ stdio's own `FILE`, so `file_stream_transforms.h` must not redefine it.
 
 ## Tests
 
-There is no test in this tree yet. A change to rendering, audio or
-timing is checked with snes9x2010's `tools/framehash.c`, which runs any
-libretro SNES core headless: run it with the build before and after the
-change on the ROM `tools/gen_framehash_rom.c` writes, and the two
-outputs must be identical.
+Tests live in `tests/`, one C89 file each, and drive the built core
+through the libretro API with content they generate themselves.
+`make -C tests check` runs them; the Tests workflow does so on every
+push and pull request, and builds core and tests with mingw-w64. A new
+test is added to `TESTS` and to `check` in `tests/Makefile`.
+
+A change to rendering, audio or timing is also checked with
+snes9x2010's `tools/framehash.c`, which runs any libretro SNES core
+headless: run it with the build before and after the change on the ROM
+`tools/gen_framehash_rom.c` writes, and the two outputs must be
+identical.
