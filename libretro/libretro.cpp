@@ -412,6 +412,9 @@ static void update_overclock(bool enabled, bool updated = false)
         }
     }
 
+    /* FastROMSpeed caches a cycle setting: follow the new one. */
+    if (Memory.FillRAM)
+        CPU.FastROMSpeed = (Memory.FillRAM[0x420d] & 1) ? ONE_CYCLE : SLOW_ONE_CYCLE;
     CPU.MemSpeed = memory_speed(Registers.PBPC);
     CPU.MemSpeedx2 = CPU.MemSpeed << 1;
 }
