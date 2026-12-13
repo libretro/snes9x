@@ -42,8 +42,6 @@ static void reset_button_cache(void);
 static int g_screen_gun_width = SNES_WIDTH;
 static int g_screen_gun_height = SNES_HEIGHT;
 
-#define RETRO_MEMORY_SNES_BSX_RAM ((1 << 8) | RETRO_MEMORY_SAVE_RAM)
-#define RETRO_MEMORY_SNES_BSX_PRAM ((2 << 8) | RETRO_MEMORY_SAVE_RAM)
 #define RETRO_MEMORY_SNES_SUFAMI_TURBO_A_RAM ((3 << 8) | RETRO_MEMORY_SAVE_RAM)
 #define RETRO_MEMORY_SNES_SUFAMI_TURBO_B_RAM ((4 << 8) | RETRO_MEMORY_SAVE_RAM)
 #define RETRO_MEMORY_SNES_GAME_BOY_RAM ((5 << 8) | RETRO_MEMORY_SAVE_RAM)
@@ -2382,9 +2380,19 @@ size_t retro_get_memory_size(unsigned type)
     switch(type) {
         case RETRO_MEMORY_SNES_SUFAMI_TURBO_A_RAM:
         case RETRO_MEMORY_SAVE_RAM:
+            /* Match CMemory::SaveSRAM: these carts have no battery SRAM. */
+            if ((Settings.SuperFX && Memory.ROMType < 0x15) ||
+                (Settings.SA1 && Memory.ROMType == 0x34))
+            {
+                size = 0;
+                break;
+            }
+            /* Match CMemory::LoadSRAM's caps so the whole SRAM is saved. */
             size = (unsigned) (Memory.SRAMSize ? (1 << (Memory.SRAMSize + 3)) * 128 : 0);
-            if (size > 0x20000)
-            size = 0x20000;
+            if (Memory.LoROM && size > 0x70000)
+                size = 0x70000;
+            else if (Memory.HiROM && size > 0x40000)
+                size = 0x40000;
             break;
         case RETRO_MEMORY_SNES_SUFAMI_TURBO_B_RAM:
             size = (unsigned) (Multi.cartType==4 && Multi.sramSizeB ? (1 << (Multi.sramSizeB + 3)) * 128 : 0);
