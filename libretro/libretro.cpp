@@ -1503,39 +1503,123 @@ static void msu1_latch_playback_rate(void)
     msu1_enh_running      = false;
 }
 
-/* WRAM at its bus address, then cartridge RAM and SA-1 I-RAM above the
- * 24-bit bus where RetroAchievements expects them (rc_consoleinfo.c). */
+/* WRAM at its bus addresses, then cartridge RAM and SA-1 I-RAM above the
+ * 24-bit bus where RetroAchievements expects them (rc_consoleinfo.c),
+ * cartridge RAM again where the S-CPU sees it, and video memory in
+ * address spaces of its own. select and disconnect are given in full, so
+ * a frontend that does not derive them still finds every mirror, and
+ * select covers every bit above the bus, so no mirror claims an address
+ * meant for a region above it. */
 static void set_memory_maps(void)
 {
-    static struct retro_memory_descriptor desc[3];
+    static struct retro_memory_descriptor desc[8];
     struct retro_memory_map map = { desc, 0 };
+    struct retro_memory_descriptor *d;
+    size_t sram_len = Memory.SRAMMask ? (size_t) Memory.SRAMMask + 1 : 0;
 
     memset(desc, 0, sizeof(desc));
 
-    desc[map.num_descriptors].flags = RETRO_MEMDESC_SYSTEM_RAM;
-    desc[map.num_descriptors].ptr = Memory.RAM;
-    desc[map.num_descriptors].start = 0x7E0000;
-    desc[map.num_descriptors].select = 0xFE0000;
-    desc[map.num_descriptors].len = 0x20000;
-    map.num_descriptors++;
+    /* $7E0000-$7FFFFF */
+    d = &desc[map.num_descriptors++];
+    d->flags = RETRO_MEMDESC_SYSTEM_RAM;
+    d->ptr = Memory.RAM;
+    d->start = 0x7E0000;
+    d->select = ~(size_t) 0x01FFFF;
+    d->len = 0x20000;
 
-    if (Memory.SRAMMask)
+    /* Its first 8K, at $0000-$1FFF of banks $00-$3F and $80-$BF */
+    d = &desc[map.num_descriptors++];
+    d->flags = RETRO_MEMDESC_SYSTEM_RAM;
+    d->ptr = Memory.RAM;
+    d->start = 0x000000;
+    d->select = ~(size_t) 0xBF1FFF;
+    d->disconnect = 0xBF0000;
+    d->len = 0x2000;
+
+    if (sram_len)
     {
-        desc[map.num_descriptors].flags = RETRO_MEMDESC_SAVE_RAM;
-        desc[map.num_descriptors].ptr = Memory.SRAM;
-        desc[map.num_descriptors].start = 0x1000000;
-        desc[map.num_descriptors].len = Memory.SRAMMask + 1;
-        map.num_descriptors++;
+        d = &desc[map.num_descriptors++];
+        d->flags = RETRO_MEMDESC_SAVE_RAM;
+        d->ptr = Memory.SRAM;
+        d->start = 0x1000000;
+        d->len = sram_len;
     }
 
     if (Settings.SA1)
     {
-        desc[map.num_descriptors].flags = RETRO_MEMDESC_SYSTEM_RAM;
-        desc[map.num_descriptors].ptr = Memory.FillRAM + 0x3000;
-        desc[map.num_descriptors].start = 0x1080000;
-        desc[map.num_descriptors].len = 0x800;
-        map.num_descriptors++;
+        d = &desc[map.num_descriptors++];
+        d->flags = RETRO_MEMDESC_SYSTEM_RAM;
+        d->ptr = Memory.FillRAM + 0x3000;
+        d->start = 0x1080000;
+        d->len = 0x800;
     }
+
+    /* Cartridge RAM on the bus, by what the loaded cartridge mapped there.
+     * The offsets follow S9xGetByte: none of the three starts part-way
+     * into the RAM for any size that fits the range given. */
+    if (sram_len && Memory.Map[0x400000 >> MEMMAP_SHIFT] == (uint8 *) CMemory::MAP_SA1RAM)
+    {
+        /* SA-1 BW-RAM, linear over banks $40-$43 */
+        d = &desc[map.num_descriptors++];
+        d->flags = RETRO_MEMDESC_SAVE_RAM;
+        d->ptr = Memory.SRAM;
+        d->start = 0x400000;
+        d->select = ~(size_t) 0x03FFFF;
+        d->len = sram_len < 0x40000 ? sram_len : 0x40000;
+    }
+    else if (sram_len && Memory.Map[0x700000 >> MEMMAP_SHIFT] == (uint8 *) CMemory::MAP_LOROM_SRAM)
+    {
+        /* LoROM, 32K a bank from $70. Banks $70-$77: $7E and $7F are WRAM. */
+        d = &desc[map.num_descriptors++];
+        d->flags = RETRO_MEMDESC_SAVE_RAM;
+        d->ptr = Memory.SRAM;
+        d->start = 0x700000;
+        d->select = ~(size_t) 0x077FFF;
+        d->disconnect = 0x008000;
+        d->len = sram_len < 0x40000 ? sram_len : 0x40000;
+    }
+    else if (sram_len && Memory.Map[0x206000 >> MEMMAP_SHIFT] == (uint8 *) CMemory::MAP_HIROM_SRAM)
+    {
+        /* HiROM, 8K a bank at $6000-$7FFF of banks $20-$3F and $A0-$BF */
+        d = &desc[map.num_descriptors++];
+        d->flags = RETRO_MEMDESC_SAVE_RAM;
+        d->ptr = Memory.SRAM;
+        d->start = 0x206000;
+        d->select = ~(size_t) 0x9F1FFF;
+        d->disconnect = 0x80E000;
+        d->len = sram_len < 0x40000 ? sram_len : 0x40000;
+    }
+
+    /* Video memory is not on the CPU's bus: each gets a named address
+     * space, above any bus address so a lookup by address alone finds it. */
+    d = &desc[map.num_descriptors++];
+    d->flags = RETRO_MEMDESC_VIDEO_RAM;
+    d->ptr = Memory.VRAM;
+    d->start = 0x80000000;
+    d->select = ~(size_t) 0xFFFF;
+    d->len = 0x10000;
+    d->addrspace = "VRAM";
+
+    /* 256 colours, 15 bits each, as the host keeps them */
+    d = &desc[map.num_descriptors++];
+    d->flags = RETRO_MEMDESC_VIDEO_RAM | RETRO_MEMDESC_ALIGN_2 | RETRO_MEMDESC_MINSIZE_2;
+#ifdef MSB_FIRST
+    d->flags |= RETRO_MEMDESC_BIGENDIAN;
+#endif
+    d->ptr = PPU.CGDATA;
+    d->start = 0x80010000;
+    d->select = ~(size_t) 0x1FF;
+    d->len = sizeof(PPU.CGDATA);
+    d->addrspace = "CGRAM";
+
+    /* 128 sprites of 4 bytes, then 32 bytes of their high bits */
+    d = &desc[map.num_descriptors++];
+    d->flags = RETRO_MEMDESC_VIDEO_RAM;
+    d->ptr = PPU.OAMData;
+    d->start = 0x80010400;
+    d->select = ~(size_t) 0x3FF;
+    d->len = sizeof(PPU.OAMData);
+    d->addrspace = "OAM";
 
     environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
