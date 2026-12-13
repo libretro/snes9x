@@ -44,8 +44,6 @@ static int g_screen_gun_height = SNES_HEIGHT;
 
 #define RETRO_MEMORY_SNES_SUFAMI_TURBO_A_RAM ((3 << 8) | RETRO_MEMORY_SAVE_RAM)
 #define RETRO_MEMORY_SNES_SUFAMI_TURBO_B_RAM ((4 << 8) | RETRO_MEMORY_SAVE_RAM)
-#define RETRO_MEMORY_SNES_GAME_BOY_RAM ((5 << 8) | RETRO_MEMORY_SAVE_RAM)
-#define RETRO_MEMORY_SNES_GAME_BOY_RTC ((6 << 8) | RETRO_MEMORY_RTC)
 
 #define RETRO_GAME_TYPE_BSX             0x101 | 0x1000
 #define RETRO_GAME_TYPE_BSX_SLOTTED     0x102 | 0x1000
@@ -1501,6 +1499,43 @@ static void msu1_latch_playback_rate(void)
     msu1_enh_running      = false;
 }
 
+/* WRAM at its bus address, then cartridge RAM and SA-1 I-RAM above the
+ * 24-bit bus where RetroAchievements expects them (rc_consoleinfo.c). */
+static void set_memory_maps(void)
+{
+    static struct retro_memory_descriptor desc[3];
+    struct retro_memory_map map = { desc, 0 };
+
+    memset(desc, 0, sizeof(desc));
+
+    desc[map.num_descriptors].flags = RETRO_MEMDESC_SYSTEM_RAM;
+    desc[map.num_descriptors].ptr = Memory.RAM;
+    desc[map.num_descriptors].start = 0x7E0000;
+    desc[map.num_descriptors].select = 0xFE0000;
+    desc[map.num_descriptors].len = 0x20000;
+    map.num_descriptors++;
+
+    if (Memory.SRAMMask)
+    {
+        desc[map.num_descriptors].flags = RETRO_MEMDESC_SAVE_RAM;
+        desc[map.num_descriptors].ptr = Memory.SRAM;
+        desc[map.num_descriptors].start = 0x1000000;
+        desc[map.num_descriptors].len = Memory.SRAMMask + 1;
+        map.num_descriptors++;
+    }
+
+    if (Settings.SA1)
+    {
+        desc[map.num_descriptors].flags = RETRO_MEMDESC_SYSTEM_RAM;
+        desc[map.num_descriptors].ptr = Memory.FillRAM + 0x3000;
+        desc[map.num_descriptors].start = 0x1080000;
+        desc[map.num_descriptors].len = 0x800;
+        map.num_descriptors++;
+    }
+
+    environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
     init_descriptors();
@@ -1551,6 +1586,7 @@ bool retro_load_game(const struct retro_game_info *game)
         }
 
         g_geometry_update = true;
+        set_memory_maps();
 
         if (randomize_memory)
         {
@@ -1698,6 +1734,7 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
         }
 
         g_geometry_update = true;
+        set_memory_maps();
     }
 
     msu1_latch_playback_rate();
@@ -2380,13 +2417,6 @@ size_t retro_get_memory_size(unsigned type)
     switch(type) {
         case RETRO_MEMORY_SNES_SUFAMI_TURBO_A_RAM:
         case RETRO_MEMORY_SAVE_RAM:
-            /* Match CMemory::SaveSRAM: these carts have no battery SRAM. */
-            if ((Settings.SuperFX && Memory.ROMType < 0x15) ||
-                (Settings.SA1 && Memory.ROMType == 0x34))
-            {
-                size = 0;
-                break;
-            }
             /* Match CMemory::LoadSRAM's caps so the whole SRAM is saved. */
             size = (unsigned) (Memory.SRAMSize ? (1 << (Memory.SRAMSize + 3)) * 128 : 0);
             if (Memory.LoROM && size > 0x70000)
