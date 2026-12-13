@@ -60,7 +60,9 @@ stdio's own `FILE`, so `file_stream_transforms.h` must not redefine it.
 Tests live in `tests/`, one C89 file each, and drive the built core
 through the libretro API with content they generate themselves.
 `make -C tests check` runs them; the Tests workflow does so on every
-push and pull request, and builds core and tests with mingw-w64. A new
+push and pull request, again against a core built with UBSan (any
+undefined behaviour a test reaches fails it), and builds core and tests
+with mingw-w64. A new
 test is added to `TESTS` and to `check` in `tests/Makefile`.
 
 A change to rendering, audio or timing is also checked with

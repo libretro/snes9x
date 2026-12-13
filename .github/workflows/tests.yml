@@ -14,6 +14,19 @@ jobs:
       - name: Run tests
         run: make -C tests check
 
+  # The DSP-1 maths shifts and multiplies signed values; this build
+  # turns any undefined behaviour the tests reach into a failure.
+  ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build core with UBSan
+        run: |
+          UB="-fsanitize=undefined -fno-sanitize-recover=all"
+          make -C libretro -j$(nproc) CC="gcc $UB" CXX="g++ $UB" LD="g++ -fsanitize=undefined"
+      - name: Run tests
+        run: make -C tests check
+
   mingw:
     runs-on: ubuntu-latest
     steps:

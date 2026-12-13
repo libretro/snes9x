@@ -13,7 +13,7 @@ else
    LIBS := -ldl
 endif
 
-TESTS := overclock_test$(EXE)
+TESTS := overclock_test$(EXE) dsp1_test$(EXE)
 
 all: $(TESTS)
 
@@ -22,8 +22,9 @@ all: $(TESTS)
 
 check: all
 	./overclock_test$(EXE) $(CORE)
+	./dsp1_test$(EXE) $(CORE)
 
 clean:
-	rm -f overclock_test overclock_test.exe
+	rm -f overclock_test overclock_test.exe dsp1_test dsp1_test.exe
 
 .PHONY: all check clean
