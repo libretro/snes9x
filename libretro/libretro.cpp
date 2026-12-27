@@ -17,6 +17,7 @@ extern "C" { extern uint8 TileMode7Hires; extern uint8 TileMode7HiresBilinear; }
 #include "cheats.h"
 #include "display.h"
 #include "crosshairs.h"
+#include "bsx.h"
 #include <stdio.h>
 #include <vector>
 #include <string>
@@ -195,6 +196,27 @@ static int pointer_pressed_last_y = 0;
 
 static bool setting_superscope_reverse_buttons = false;
 
+/* Satellaview ACCESS lamp ($2194 bit 2), reported via the LED interface. */
+#define BSX_LED_ACCESS      0
+#define BSX_ACCESS_REGISTER 0x2194
+#define BSX_ACCESS_BIT      0x04
+
+static struct retro_led_interface led_iface = { NULL };
+static int bsx_access_led = -1;
+
+static void bsx_poll_access_led(void)
+{
+    if (!led_iface.set_led_state)
+        return;
+    int on = 0;
+    if (Settings.BS)
+        on = (BSX.PPU[BSX_ACCESS_REGISTER - 0x2180] & BSX_ACCESS_BIT) ? 1 : 0;
+    if (on == bsx_access_led)
+        return;
+    bsx_access_led = on;
+    led_iface.set_led_state(BSX_LED_ACCESS, on);
+}
+
 void retro_set_environment(retro_environment_t cb)
 {
     environ_cb = cb;
@@ -241,6 +263,9 @@ void retro_set_environment(retro_environment_t cb)
     };
 
     cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO,  (void*)subsystems);
+
+    if (!cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led_iface))
+        led_iface.set_led_state = NULL;
 
     /* An annoyance: retro_set_environment() can be called
      * multiple times, and depending upon the current frontend
@@ -2318,6 +2343,7 @@ void retro_run()
     poll_cb();
     report_buttons();
     S9xMainLoop();
+    bsx_poll_access_led();
 
     audio_upload_samples();
 }
