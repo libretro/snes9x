@@ -583,6 +583,15 @@ static void BSX_Map (void)
 	BSXMapWriteProtectROM();
 }
 
+/* Offset into the memory pack of a flash address, as mapped by the MMC */
+static uint32 BSX_FlashOffset (uint32 address)
+{
+	if (BSX.prevMMC[0x02])
+		return (address & 0x0FFFFF);
+	else
+		return ((address & 0x1F0000) >> 1 | (address & 0x7FFF));
+}
+
 static uint8 BSX_Get_Bypass_FlashIO (uint32 offset)
 {
 	/*For games other than BS-X */
@@ -627,7 +636,7 @@ uint8 S9xGetBSX (uint32 address)
 	/* the chip is not consulted and the legacy status flags below apply. */
 	if (BSFlashChip.memory && BSFlashChip.size && !BSFlashChip.is_rom &&
 		BSFlashChip.mode != BSF_MODE_FLASH)
-		return (S9xBSFlashRead(offset));
+		return (S9xBSFlashRead(BSX_FlashOffset(address)));
 
 	/* note: may be more registers, purposes unknown */
 	switch (offset)
@@ -699,15 +708,17 @@ void S9xSetBSX (uint8 byte, uint32 address)
 
 	/* Flash IO */
 
-	/* Feed every $C0-bank write to the ares-accurate flash chip first so its */
+	/* Feed every $C0-$FF write to the ares-accurate flash chip first so its */
 	/* mode, page buffers and status registers track the real Sharp command */
 	/* sequence (program data bytes after 0x10/0x40 arrive this way too). The */
 	/* legacy state machine below is kept in lock-step so the verified boot */
 	/* path is unchanged; reads consult the chip only for the command modes */
 	/* it owns (see BSX_Get_FlashIO above). */
-	if (bank == 0xC0 && BSFlashChip.memory && BSFlashChip.size &&
+	/* The chip programs the pack too, so it needs the data bytes written to */
+	/* the other banks, and the address they go to. */
+	if (bank >= 0xC0 && BSFlashChip.memory && BSFlashChip.size &&
 		!BSFlashChip.is_rom)
-		S9xBSFlashWrite(address & 0xFFFF, byte);
+		S9xBSFlashWrite(BSX_FlashOffset(address), byte);
 
 	/* Write to Flash */
 	if (BSX.write_enable)
@@ -1294,6 +1305,17 @@ uint8 * S9xGetBasePointerBSX (uint32 address)
 	return (MapROM);
 }
 
+/* BS-X BIOS provided by the port for the next load, used instead of BS-X.bin. */
+/* Owned by the caller, and must stay valid until the load has finished. */
+static const uint8	*SuppliedBIOS = NULL;
+static size_t		SuppliedBIOSSize = 0;
+
+void S9xSetBSXSuppliedBIOS (const uint8 *data, size_t size)
+{
+	SuppliedBIOS = data;
+	SuppliedBIOSSize = size;
+}
+
 static bool8 BSX_LoadBIOS (void)
 {
 	RFILE *fp;
@@ -1370,7 +1392,22 @@ void S9xInitBSX (void)
 		r2 = (is_bsx(BSXROMBase + 0xFFC0) == 1);
 		BSXSetSettingBS((r1 | r2) ? TRUE : FALSE);
 
-		if (BSXGetSettingBS())
+		if (!BSXGetSettingBS() && is_BSX_BIOS(SuppliedBIOS, (uint32) SuppliedBIOSSize))
+		{
+			/* Memory pack without a valid header: erased, or its program was deleted. */
+			/* The BIOS doesn't need one, so set up as for BS-X itself. */
+
+			BSXSetSettingBS(TRUE);
+			BSXSetLoHiROM(TRUE, FALSE);
+
+			memcpy(BIOSROM, SuppliedBIOS, BIOS_SIZE);
+
+			FlashMode = FALSE;
+			FlashSize = FLASH_SIZE;
+
+			BSX.bootup = TRUE;
+		}
+		else if (BSXGetSettingBS())
 		{
 			/* BS games */
 
@@ -1395,7 +1432,13 @@ void S9xInitBSX (void)
 
 			BSX.bootup = BSXGetSettingBSXBootup();
 
-			if (!BSX_LoadBIOS() && !is_BSX_BIOS(BIOSROM,BIOS_SIZE))
+			if (SuppliedBIOS && SuppliedBIOSSize >= BIOS_SIZE)
+			{
+				/* Boot the BIOS that was paired with this memory pack */
+				memcpy(BIOSROM, SuppliedBIOS, BIOS_SIZE);
+				BSX.bootup = TRUE;
+			}
+			else if (!BSX_LoadBIOS() && !is_BSX_BIOS(BIOSROM,BIOS_SIZE))
 			{
 				BSX.bootup = FALSE;
 				memset(BIOSROM, 0, BIOS_SIZE);
@@ -1436,8 +1479,9 @@ void S9xResetBSX (void)
 	S9xBSFlashInit(FlashROM, FlashSize,
 		(BSXGetSettingBSXItself() || FlashMode) ? FALSE : TRUE);
 
+	/* Erased flash reads 0xFF, and programming it can only clear bits */
 	if (BSXGetSettingBSXItself())
-		memset(BSXROMBase, 0, FLASH_SIZE);
+		memset(BSXROMBase, 0xFF, FLASH_SIZE);
 
 	memset(BSX.PPU, 0, sizeof(BSX.PPU));
 	memset(BSX.MMC, 0, sizeof(BSX.MMC));
