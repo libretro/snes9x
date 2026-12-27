@@ -583,6 +583,15 @@ static void BSX_Map (void)
 	BSXMapWriteProtectROM();
 }
 
+/* Offset into the memory pack of a flash address, as mapped by the MMC */
+static uint32 BSX_FlashOffset (uint32 address)
+{
+	if (BSX.prevMMC[0x02])
+		return (address & 0x0FFFFF);
+	else
+		return ((address & 0x1F0000) >> 1 | (address & 0x7FFF));
+}
+
 static uint8 BSX_Get_Bypass_FlashIO (uint32 offset)
 {
 	/*For games other than BS-X */
@@ -627,7 +636,7 @@ uint8 S9xGetBSX (uint32 address)
 	/* the chip is not consulted and the legacy status flags below apply. */
 	if (BSFlashChip.memory && BSFlashChip.size && !BSFlashChip.is_rom &&
 		BSFlashChip.mode != BSF_MODE_FLASH)
-		return (S9xBSFlashRead(offset));
+		return (S9xBSFlashRead(BSX_FlashOffset(address)));
 
 	/* note: may be more registers, purposes unknown */
 	switch (offset)
@@ -699,15 +708,17 @@ void S9xSetBSX (uint8 byte, uint32 address)
 
 	/* Flash IO */
 
-	/* Feed every $C0-bank write to the ares-accurate flash chip first so its */
+	/* Feed every $C0-$FF write to the ares-accurate flash chip first so its */
 	/* mode, page buffers and status registers track the real Sharp command */
 	/* sequence (program data bytes after 0x10/0x40 arrive this way too). The */
 	/* legacy state machine below is kept in lock-step so the verified boot */
 	/* path is unchanged; reads consult the chip only for the command modes */
 	/* it owns (see BSX_Get_FlashIO above). */
-	if (bank == 0xC0 && BSFlashChip.memory && BSFlashChip.size &&
+	/* The chip programs the pack too, so it needs the data bytes written to */
+	/* the other banks, and the address they go to. */
+	if (bank >= 0xC0 && BSFlashChip.memory && BSFlashChip.size &&
 		!BSFlashChip.is_rom)
-		S9xBSFlashWrite(address & 0xFFFF, byte);
+		S9xBSFlashWrite(BSX_FlashOffset(address), byte);
 
 	/* Write to Flash */
 	if (BSX.write_enable)

@@ -4,6 +4,7 @@
  * WRAM, so each load shows which of the two was started.
  *
  * - The BIOS on its own gets a blank memory pack, which reads $FF.
+ * - Programming the pack changes the byte it addresses and no other.
  *
  * usage: bsx_test <core library> */
 
@@ -209,6 +210,41 @@ static void test_blank_pack(const unsigned char *bios)
    core.unload_game();
 }
 
+/* Program one byte in the pack's second bank, with the command in its first */
+static void test_program_byte(unsigned char *image)
+{
+   static const unsigned char prog[] = {
+      0x78,                         /* SEI */
+      0xA9, 0x80,                   /* LDA #$80 */
+      0x8F, 0x00, 0x50, 0x0C,       /* STA $0C5000  map the flash */
+      0x8F, 0x00, 0x50, 0x0E,       /* STA $0E5000  apply */
+      0xA9, 0x40,                   /* LDA #$40 */
+      0x8F, 0x00, 0x00, 0xC0,       /* STA $C00000  program a byte */
+      0xA9, 0x12,                   /* LDA #$12 */
+      0x8F, 0x00, 0x00, 0xC1,       /* STA $C10000  its value */
+      0xA9, 0x70,                   /* LDA #$70 */
+      0x8F, 0x00, 0x00, 0xC0,       /* STA $C00000  read the status */
+      0xA9, MARK_BIOS,              /* LDA #mark */
+      0x85, MARK,                   /* STA $10 */
+      0x80, 0xFE                    /* BRA * */
+   };
+   struct retro_game_info info;
+   const unsigned char *flash;
+   size_t i, wrong = 0;
+
+   build_bios(image);
+   memcpy(image, prog, sizeof(prog));
+   set_game(&info, "./bios.sfc", image, IMAGE_SIZE);
+   check(core.load_game(&info) && run_mark() == MARK_BIOS,
+         "BIOS programs a byte of the pack");
+   flash = (const unsigned char*)core.get_memory_data(RETRO_MEMORY_ROM);
+   for (i = 0; i < IMAGE_SIZE; i++)
+      if (flash[i] != (i == 0x10000 ? 0x12 : 0xFF))
+         wrong++;
+   check(!wrong, "only that byte changed");
+   core.unload_game();
+}
+
 int main(int argc, char **argv)
 {
    unsigned char *bios = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
@@ -231,6 +267,7 @@ int main(int argc, char **argv)
 
    build_bios(bios + COPIER_HEADER);
    test_blank_pack(bios + COPIER_HEADER);
+   test_program_byte(pack);
    core.deinit();
 
    free(bios);
