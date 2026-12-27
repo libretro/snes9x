@@ -7,6 +7,8 @@
  * - Programming the pack changes the byte it addresses and no other.
  * - Files beside the content are found for subsystem loads.
  * - A BIOS loaded together with a memory pack is the one that runs.
+ * - The BS-X subsystem lists the save memory of both slots, and the
+ *   pack's flash is exposed, only while a BS-X game is loaded.
  *
  * usage: bsx_test <core library> */
 
@@ -35,6 +37,7 @@
 #define ST_CART_SIZE    0x80000
 #define ST_BIOS_FILE    "STBIOS.bin"
 #define TYPE_BSX        0x1101
+#define MEMORY_BSX_PACK ((7 << 8) | RETRO_MEMORY_SAVE_RAM)
 static struct
 {
    void   (*set_environment)(retro_environment_t);
@@ -55,6 +58,22 @@ static struct
 } core;
 
 static int failures;
+
+static bool bsx_listed;
+
+static void check_subsystems(const struct retro_subsystem_info *info)
+{
+   for (; info->ident; info++)
+   {
+      if (strcmp(info->ident, "bsx"))
+         continue;
+      bsx_listed = info->id == TYPE_BSX && info->num_roms == 2
+         && info->roms[0].num_memory == 1
+         && info->roms[0].memory[0].type == RETRO_MEMORY_SAVE_RAM
+         && info->roms[1].num_memory == 1
+         && info->roms[1].memory[0].type == MEMORY_BSX_PACK;
+   }
+}
 
 static void log_cb(enum retro_log_level level, const char *fmt, ...)
 {
@@ -78,6 +97,9 @@ static bool env_cb(unsigned cmd, void *data)
          return true;
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
          *(const char**)data = "no_such_directory";
+         return true;
+      case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
+         check_subsystems((const struct retro_subsystem_info*)data);
          return true;
       default:
          break;
@@ -311,6 +333,27 @@ static void test_pair(const unsigned char *bios, unsigned char *pack)
    build_pack(pack + COPIER_HEADER);
    check(load_pair(bios, pack), "BIOS and pack load");
    check(run_mark() == MARK_BIOS, "the supplied BIOS runs");
+   check(core.get_memory_size(MEMORY_BSX_PACK) == IMAGE_SIZE
+         && !memcmp(core.get_memory_data(MEMORY_BSX_PACK),
+            pack + COPIER_HEADER, IMAGE_SIZE), "the pack is exposed");
+   core.unload_game();
+}
+
+static void test_regular_game(unsigned char *image)
+{
+   struct retro_game_info info;
+
+   memset(image, 0, IMAGE_SIZE);
+   put_program(image, 0x55);
+   memcpy(image + 0x7FC0, "REGULAR GAME         ", 21);
+   image[0x7FD5] = 0x20;
+   image[0x7FD7] = 0x0A;
+   set_game(&info, "./game.sfc", image, IMAGE_SIZE);
+   check(core.load_game(&info), "regular game loads");
+   check(run_mark() == 0x55, "regular game runs");
+   check(!core.get_memory_size(MEMORY_BSX_PACK)
+         && !core.get_memory_data(MEMORY_BSX_PACK),
+         "a regular game exposes no pack");
    core.unload_game();
 }
 
@@ -335,11 +378,13 @@ int main(int argc, char **argv)
    core.init();
 
    build_bios(bios + COPIER_HEADER);
+   check(bsx_listed, "the BS-X subsystem is listed");
    /* First, as a normal load would set the directory */
    test_content_directory(pack);
    test_blank_pack(bios + COPIER_HEADER);
    test_program_byte(pack);
    test_pair(bios, pack);
+   test_regular_game(pack);
    core.deinit();
 
    free(bios);
