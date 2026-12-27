@@ -5,6 +5,7 @@
  *
  * - The BIOS on its own gets a blank memory pack, which reads $FF.
  * - Programming the pack changes the byte it addresses and no other.
+ * - Files beside the content are found for subsystem loads.
  *
  * usage: bsx_test <core library> */
 
@@ -27,6 +28,10 @@
 #define MARK_BIOS     0x42
 #define FRAMES        5
 
+#define TYPE_MULTI_CART 0x1105
+#define ST_BIOS_SIZE    0x40000
+#define ST_CART_SIZE    0x80000
+#define ST_BIOS_FILE    "STBIOS.bin"
 static struct
 {
    void   (*set_environment)(retro_environment_t);
@@ -38,6 +43,8 @@ static struct
    void   (*init)(void);
    void   (*deinit)(void);
    bool   (*load_game)(const struct retro_game_info*);
+   bool   (*load_game_special)(unsigned, const struct retro_game_info*,
+         size_t);
    void   (*unload_game)(void);
    void   (*run)(void);
    void  *(*get_memory_data)(unsigned);
@@ -141,6 +148,7 @@ static void core_open(const char *path)
    CORE_SYM(init,                   "retro_init")
    CORE_SYM(deinit,                 "retro_deinit")
    CORE_SYM(load_game,              "retro_load_game")
+   CORE_SYM(load_game_special,      "retro_load_game_special")
    CORE_SYM(unload_game,            "retro_unload_game")
    CORE_SYM(run,                    "retro_run")
    CORE_SYM(get_memory_data,        "retro_get_memory_data")
@@ -245,6 +253,34 @@ static void test_program_byte(unsigned char *image)
    core.unload_game();
 }
 
+static void test_content_directory(unsigned char *image)
+{
+   struct retro_game_info info[2];
+   bool written = false;
+   FILE *file   = fopen(ST_BIOS_FILE, "wb");
+
+   memset(image, 0, IMAGE_SIZE);
+   put_program(image, 0x77);
+   memcpy(image, "BANDAI SFC-ADX", 14);
+   memcpy(image + 0x10, "SFC-ADX BACKUP", 14);
+   if (file)
+   {
+      written = fwrite(image, 1, ST_BIOS_SIZE, file) == ST_BIOS_SIZE;
+      fclose(file);
+   }
+   check(written, "wrote " ST_BIOS_FILE);
+
+   memset(image, 0, IMAGE_SIZE);
+   memcpy(image, "BANDAI SFC-ADX", 14);
+   memcpy(image + 0x10, "TEST CART     ", 14);
+   set_game(&info[0], "./a.st", image, ST_CART_SIZE);
+   set_game(&info[1], "./b.st", image, ST_CART_SIZE);
+   check(core.load_game_special(TYPE_MULTI_CART, info, 2),
+         "subsystem load finds a BIOS beside the content");
+   core.unload_game();
+   remove(ST_BIOS_FILE);
+}
+
 int main(int argc, char **argv)
 {
    unsigned char *bios = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
@@ -266,6 +302,8 @@ int main(int argc, char **argv)
    core.init();
 
    build_bios(bios + COPIER_HEADER);
+   /* First, as a normal load would set the directory */
+   test_content_directory(pack);
    test_blank_pack(bios + COPIER_HEADER);
    test_program_byte(pack);
    core.deinit();
