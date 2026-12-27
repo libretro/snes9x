@@ -6,6 +6,7 @@
  * - The BIOS on its own gets a blank memory pack, which reads $FF.
  * - Programming the pack changes the byte it addresses and no other.
  * - Files beside the content are found for subsystem loads.
+ * - A BIOS loaded together with a memory pack is the one that runs.
  *
  * usage: bsx_test <core library> */
 
@@ -26,12 +27,14 @@
 #define COPIER_HEADER 512
 #define MARK          0x0010      /* WRAM */
 #define MARK_BIOS     0x42
+#define MARK_PACK     0x99
 #define FRAMES        5
 
 #define TYPE_MULTI_CART 0x1105
 #define ST_BIOS_SIZE    0x40000
 #define ST_CART_SIZE    0x80000
 #define ST_BIOS_FILE    "STBIOS.bin"
+#define TYPE_BSX        0x1101
 static struct
 {
    void   (*set_environment)(retro_environment_t);
@@ -183,6 +186,19 @@ static void build_bios(unsigned char *image)
    memcpy(image + 0x7FC0, "Satellaview BS-X     ", 21);
 }
 
+static void build_pack(unsigned char *image)
+{
+   memset(image, 0xFF, IMAGE_SIZE);
+   put_program(image, MARK_PACK);
+   memcpy(image + 0x7FC0, "TEST PACK       ", 16);
+   image[0x7FD0] = 0xFF;            /* blocks used */
+   image[0x7FD5] = 0x80;            /* starts left */
+   image[0x7FD6] = 0x10;            /* month */
+   image[0x7FD7] = 0x00;            /* day */
+   image[0x7FD8] = 0x20;            /* LoROM */
+   image[0x7FDA] = 0x33;            /* maker */
+}
+
 static void set_game(struct retro_game_info *info, const char *path,
       const unsigned char *data, size_t size)
 {
@@ -199,6 +215,15 @@ static unsigned char run_mark(void)
       core.run();
    return ((unsigned char*)core.get_memory_data(
             RETRO_MEMORY_SYSTEM_RAM))[MARK];
+}
+
+/* Both images carry a copier header, which the core has to skip */
+static bool load_pair(const unsigned char *bios, const unsigned char *pack)
+{
+   struct retro_game_info info[2];
+   set_game(&info[0], "./bios.sfc", bios, COPIER_HEADER + IMAGE_SIZE);
+   set_game(&info[1], "./pack.bs",  pack, COPIER_HEADER + IMAGE_SIZE);
+   return core.load_game_special(TYPE_BSX, info, 2);
 }
 
 static void test_blank_pack(const unsigned char *bios)
@@ -281,6 +306,14 @@ static void test_content_directory(unsigned char *image)
    remove(ST_BIOS_FILE);
 }
 
+static void test_pair(const unsigned char *bios, unsigned char *pack)
+{
+   build_pack(pack + COPIER_HEADER);
+   check(load_pair(bios, pack), "BIOS and pack load");
+   check(run_mark() == MARK_BIOS, "the supplied BIOS runs");
+   core.unload_game();
+}
+
 int main(int argc, char **argv)
 {
    unsigned char *bios = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
@@ -306,6 +339,7 @@ int main(int argc, char **argv)
    test_content_directory(pack);
    test_blank_pack(bios + COPIER_HEADER);
    test_program_byte(pack);
+   test_pair(bios, pack);
    core.deinit();
 
    free(bios);
