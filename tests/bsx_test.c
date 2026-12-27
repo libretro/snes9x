@@ -9,6 +9,8 @@
  * - A BIOS loaded together with a memory pack is the one that runs.
  * - The BS-X subsystem lists the save memory of both slots, and the
  *   pack's flash is exposed, only while a BS-X game is loaded.
+ * - Packs without a program header, such as erased ones, are accepted
+ *   next to a BIOS and keep their contents, also after a reset.
  *
  * usage: bsx_test <core library> */
 
@@ -52,6 +54,7 @@ static struct
    bool   (*load_game_special)(unsigned, const struct retro_game_info*,
          size_t);
    void   (*unload_game)(void);
+   void   (*reset)(void);
    void   (*run)(void);
    void  *(*get_memory_data)(unsigned);
    size_t (*get_memory_size)(unsigned);
@@ -175,6 +178,7 @@ static void core_open(const char *path)
    CORE_SYM(load_game,              "retro_load_game")
    CORE_SYM(load_game_special,      "retro_load_game_special")
    CORE_SYM(unload_game,            "retro_unload_game")
+   CORE_SYM(reset,                  "retro_reset")
    CORE_SYM(run,                    "retro_run")
    CORE_SYM(get_memory_data,        "retro_get_memory_data")
    CORE_SYM(get_memory_size,        "retro_get_memory_size")
@@ -357,6 +361,28 @@ static void test_regular_game(unsigned char *image)
    core.unload_game();
 }
 
+static void test_headerless_pack(const unsigned char *bios,
+      unsigned char *pack)
+{
+   unsigned char *flash;
+
+   /* Erased, except for data in a later block */
+   memset(pack + COPIER_HEADER, 0xFF, IMAGE_SIZE);
+   memset(pack + COPIER_HEADER + 0x80000, 0x5A, 0x20000);
+   check(load_pair(bios, pack), "BIOS and headerless pack load");
+   check(run_mark() == MARK_BIOS, "the BIOS runs with a headerless pack");
+   flash = (unsigned char*)core.get_memory_data(MEMORY_BSX_PACK);
+   check(flash && !memcmp(flash, pack + COPIER_HEADER, IMAGE_SIZE),
+         "the headerless pack keeps its contents");
+   if (flash)
+   {
+      core.reset();
+      check(run_mark() == MARK_BIOS && !memcmp(flash, pack + COPIER_HEADER,
+               IMAGE_SIZE), "and still does after a reset");
+   }
+   core.unload_game();
+}
+
 int main(int argc, char **argv)
 {
    unsigned char *bios = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
@@ -385,6 +411,7 @@ int main(int argc, char **argv)
    test_program_byte(pack);
    test_pair(bios, pack);
    test_regular_game(pack);
+   test_headerless_pack(bios, pack);
    core.deinit();
 
    free(bios);
