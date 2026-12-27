@@ -1,0 +1,240 @@
+/* Regression test for loading the BS-X (Satellaview).
+ *
+ * Generates a BS-X BIOS and memory packs whose code leaves a mark in
+ * WRAM, so each load shows which of the two was started.
+ *
+ * - The BIOS on its own gets a blank memory pack, which reads $FF.
+ *
+ * usage: bsx_test <core library> */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include "libretro.h"
+
+#define IMAGE_SIZE    0x100000
+#define COPIER_HEADER 512
+#define MARK          0x0010      /* WRAM */
+#define MARK_BIOS     0x42
+#define FRAMES        5
+
+static struct
+{
+   void   (*set_environment)(retro_environment_t);
+   void   (*set_video_refresh)(retro_video_refresh_t);
+   void   (*set_audio_sample)(retro_audio_sample_t);
+   void   (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void   (*set_input_poll)(retro_input_poll_t);
+   void   (*set_input_state)(retro_input_state_t);
+   void   (*init)(void);
+   void   (*deinit)(void);
+   bool   (*load_game)(const struct retro_game_info*);
+   void   (*unload_game)(void);
+   void   (*run)(void);
+   void  *(*get_memory_data)(unsigned);
+   size_t (*get_memory_size)(unsigned);
+} core;
+
+static int failures;
+
+static void log_cb(enum retro_log_level level, const char *fmt, ...)
+{
+   va_list args;
+   if (level < RETRO_LOG_ERROR)
+      return;
+   va_start(args, fmt);
+   printf("core: ");
+   vprintf(fmt, args);
+   va_end(args);
+}
+
+static bool env_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         return true;
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback*)data)->log = log_cb;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+         *(const char**)data = "no_such_directory";
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+static void video_cb(const void *data, unsigned width, unsigned height,
+      size_t pitch)
+{
+   (void)data; (void)width; (void)height; (void)pitch;
+}
+
+static void audio_cb(int16_t left, int16_t right)
+{
+   (void)left; (void)right;
+}
+
+static size_t audio_batch_cb(const int16_t *data, size_t frames)
+{
+   (void)data;
+   return frames;
+}
+
+static void input_poll_cb(void) { }
+
+static int16_t input_state_cb(unsigned port, unsigned device,
+      unsigned index, unsigned id)
+{
+   (void)port; (void)device; (void)index; (void)id;
+   return 0;
+}
+
+/* dlsym() hands back an object pointer; C89 has no cast from it to a
+ * function pointer, so store it through the pointer's own bytes. */
+static void core_sym(void *lib, const char *name, void *dst)
+{
+#ifdef _WIN32
+   FARPROC sym = GetProcAddress((HMODULE)lib, name);
+#else
+   void *sym   = dlsym(lib, name);
+#endif
+   if (!sym)
+   {
+      printf("missing symbol %s\n", name);
+      exit(1);
+   }
+   memcpy(dst, &sym, sizeof(sym));
+}
+
+#define CORE_SYM(field, name) core_sym(lib, name, &core.field);
+
+static void core_open(const char *path)
+{
+#ifdef _WIN32
+   void *lib = (void*)LoadLibraryA(path);
+#else
+   void *lib = dlopen(path, RTLD_NOW);
+#endif
+   if (!lib)
+   {
+      printf("cannot load %s\n", path);
+      exit(1);
+   }
+   CORE_SYM(set_environment,        "retro_set_environment")
+   CORE_SYM(set_video_refresh,      "retro_set_video_refresh")
+   CORE_SYM(set_audio_sample,       "retro_set_audio_sample")
+   CORE_SYM(set_audio_sample_batch, "retro_set_audio_sample_batch")
+   CORE_SYM(set_input_poll,         "retro_set_input_poll")
+   CORE_SYM(set_input_state,        "retro_set_input_state")
+   CORE_SYM(init,                   "retro_init")
+   CORE_SYM(deinit,                 "retro_deinit")
+   CORE_SYM(load_game,              "retro_load_game")
+   CORE_SYM(unload_game,            "retro_unload_game")
+   CORE_SYM(run,                    "retro_run")
+   CORE_SYM(get_memory_data,        "retro_get_memory_data")
+   CORE_SYM(get_memory_size,        "retro_get_memory_size")
+}
+
+static void check(bool ok, const char *what)
+{
+   printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
+   if (!ok)
+      failures++;
+}
+
+/* SEI : LDA #mark : STA $10 : BRA * */
+static void put_program(unsigned char *image, unsigned char mark)
+{
+   image[0] = 0x78;
+   image[1] = 0xA9;
+   image[2] = mark;
+   image[3] = 0x85;
+   image[4] = MARK;
+   image[5] = 0x80;
+   image[6] = 0xFE;
+   image[0x7FFC] = 0x00;
+   image[0x7FFD] = 0x80;
+}
+
+static void build_bios(unsigned char *image)
+{
+   memset(image, 0, IMAGE_SIZE);
+   put_program(image, MARK_BIOS);
+   memcpy(image + 0x7FC0, "Satellaview BS-X     ", 21);
+}
+
+static void set_game(struct retro_game_info *info, const char *path,
+      const unsigned char *data, size_t size)
+{
+   memset(info, 0, sizeof(*info));
+   info->path = path;
+   info->data = data;
+   info->size = size;
+}
+
+static unsigned char run_mark(void)
+{
+   int i;
+   for (i = 0; i < FRAMES; i++)
+      core.run();
+   return ((unsigned char*)core.get_memory_data(
+            RETRO_MEMORY_SYSTEM_RAM))[MARK];
+}
+
+static void test_blank_pack(const unsigned char *bios)
+{
+   struct retro_game_info info;
+   const unsigned char *flash;
+   size_t i = 0;
+
+   set_game(&info, "./bios.sfc", bios, IMAGE_SIZE);
+   check(core.load_game(&info), "BIOS alone loads");
+   flash = (const unsigned char*)core.get_memory_data(RETRO_MEMORY_ROM);
+   if (core.get_memory_size(RETRO_MEMORY_ROM) == IMAGE_SIZE)
+      while (i < IMAGE_SIZE && flash[i] == 0xFF)
+         i++;
+   check(i == IMAGE_SIZE, "its memory pack is erased to $FF");
+   check(run_mark() == MARK_BIOS, "BIOS alone runs");
+   core.unload_game();
+}
+
+int main(int argc, char **argv)
+{
+   unsigned char *bios = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
+   unsigned char *pack = (unsigned char*)calloc(1, COPIER_HEADER + IMAGE_SIZE);
+
+   if (argc != 2 || !bios || !pack)
+   {
+      printf("usage: bsx_test <core library>\n");
+      return 1;
+   }
+
+   core_open(argv[1]);
+   core.set_environment(env_cb);
+   core.set_video_refresh(video_cb);
+   core.set_audio_sample(audio_cb);
+   core.set_audio_sample_batch(audio_batch_cb);
+   core.set_input_poll(input_poll_cb);
+   core.set_input_state(input_state_cb);
+   core.init();
+
+   build_bios(bios + COPIER_HEADER);
+   test_blank_pack(bios + COPIER_HEADER);
+   core.deinit();
+
+   free(bios);
+   free(pack);
+   printf("%s\n", failures ? "bsx_test FAILED" : "bsx_test passed");
+   return failures ? 1 : 0;
+}

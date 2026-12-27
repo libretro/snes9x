@@ -1436,8 +1436,9 @@ void S9xResetBSX (void)
 	S9xBSFlashInit(FlashROM, FlashSize,
 		(BSXGetSettingBSXItself() || FlashMode) ? FALSE : TRUE);
 
+	/* Erased flash reads 0xFF, and programming it can only clear bits */
 	if (BSXGetSettingBSXItself())
-		memset(BSXROMBase, 0, FLASH_SIZE);
+		memset(BSXROMBase, 0xFF, FLASH_SIZE);
 
 	memset(BSX.PPU, 0, sizeof(BSX.PPU));
 	memset(BSX.MMC, 0, sizeof(BSX.MMC));
